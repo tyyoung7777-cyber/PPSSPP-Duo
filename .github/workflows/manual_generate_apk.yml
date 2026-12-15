@@ -7,8 +7,9 @@ on:
         type: choice
         description: 'Build Variant'
         required: true
-        default: 'NormalOptimized'
-        options: 
+        default: 'DuoOptimized'
+        options:
+        - DuoOptimized
         - NormalOptimized
         - NormalDebug
         - VROptimized

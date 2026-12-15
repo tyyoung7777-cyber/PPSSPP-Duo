@@ -123,4 +123,11 @@
     <string name="duo_tagforce_opponent">OPPONENT</string>
     <string name="duo_tagforce_your_turn">YOUR TURN</string>
     <string name="duo_tagforce_opp_turn">OPPONENT\'S TURN</string>
+    <string name="duo_mod_ctw_hotwire">Chinatown Wars touch</string>
+    <string name="duo_mod_ctw_hotwire_desc">The DS version\'s touch mini-games on the second screen (hotwiring for now)</string>
+    <string name="duo_ctw_hotwire_waiting">Hotwire a car to play it here with touch</string>
+    <string name="duo_ctw_hotwire_hint_insert">Drag the screwdriver into the ignition lock</string>
+    <string name="duo_ctw_hotwire_hint_ccw">Turn it: draw circles anticlockwise</string>
+    <string name="duo_ctw_hotwire_hint_cw">Turn it: draw circles clockwise</string>
+    <string name="duo_ctw_hotwire_buttons_only">Touch is for the screwdriver cars so far: use the buttons</string>
 </resources>

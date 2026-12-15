@@ -1,5 +1,6 @@
 package org.ppsspp.ppsspp.duo;
 
+import org.ppsspp.ppsspp.duo.games.CtwHotwireMod;
 import org.ppsspp.ppsspp.duo.games.GranTurismoMod;
 import org.ppsspp.ppsspp.duo.games.GtaLcsMapMod;
 import org.ppsspp.ppsspp.duo.games.JeanneDArcMod;
@@ -32,6 +33,7 @@ public final class DuoModRegistry {
 		// Game-specific mods. They hide themselves for other games.
 		mods.add(new PataponMod());
 		mods.add(new GtaLcsMapMod());
+		mods.add(new CtwHotwireMod());
 		mods.add(new LuminesMod());
 		mods.add(new GranTurismoMod());
 		mods.add(new JeanneDArcMod());
