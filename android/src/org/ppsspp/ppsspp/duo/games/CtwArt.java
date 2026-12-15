@@ -12,21 +12,24 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 
-// The hotwiring mini-game's bottom-screen art for GTA: Chinatown Wars (PSP), read from the player's
-// own disc. The PSP version still carries the DS backgrounds in ROM.WAD, so nothing ships with the app.
+// Bottom-screen art for GTA: Chinatown Wars (PSP), read from the player's own disc. The PSP version
+// still carries the DS backgrounds in ROM.WAD, so nothing ships with the app.
 //
 // ROM.TOC: 12-byte records (u32 name hash, u32 offset, u32 size), sorted by hash. The hash is Jenkins
-// one-at-a-time over the upper-case name. A background is a DS tile map: <name>_screen.bin is u16 width
-// and height in tiles, then u16 entries (tile:10, hflip:1, vflip:1, palette:4); <name>_tiles.bin holds
+// one-at-a-time over the upper-case name. A background is a DS tile map: <base>_screen.bin is u16 width
+// and height in tiles, then u16 entries (tile:10, hflip:1, vflip:1, palette:4); <base>_tiles.bin holds
 // 8x8 tiles, 8bpp when it has 64 bytes for every tile the map uses, else 4bpp; the palette is BGR555
 // and index 0 is transparent.
-final class CtwHotwireArt {
+final class CtwArt {
 	interface Listener {
-		// On the UI thread, possibly before load() returns (cached art). art is null if the disc
-		// couldn't be read.
-		void onArt(CtwHotwireArt art);
+		// On the UI thread, possibly before loadBackgrounds() returns (cached art). bg[i] is null when
+		// that background isn't on the disc or couldn't be read; bg itself is null if ROM.TOC couldn't
+		// be read.
+		void onBackgrounds(Bitmap[] bg);
 	}
 
 	interface FileListener {
@@ -34,59 +37,77 @@ final class CtwHotwireArt {
 		void onFile(byte[] data);
 	}
 
-	static final int EASY = 0, MEDIUM = 1, HARD = 2, BLUESCREEN = 3;
 	static final int WIDTH = 256, HEIGHT = 192;
 
 	private static final String TAG = "PPSSPPDuo";
 	private static final String TOC_PATH = "disc0:/PSP_GAME/USRDIR/WAD/ROM.TOC";
 	private static final String WAD_PATH = "disc0:/PSP_GAME/USRDIR/WAD/ROM.WAD";
-	private static final String[] TIER_NAMES = {"hw_easy", "hw_medium", "hw_hard", "hw_bluescreen"};
-	private static final String PALETTE = "mini_BottomScreenPalette.pal";
 	private static final int MAX_READ = 1024 * 1024;
 	// Bump when the cached pictures change.
 	private static final int CACHE_VERSION = 1;
 
-	// The last TOC read, reused by readFile().
+	// The last TOC read, reused by every load.
 	private static String tocKey;
 	private static byte[] tocData;
+	// Decoded backgrounds of this run, by "<base>@<palette>".
+	private static final Map<String, Bitmap> memory = new HashMap<>();
 
-	private final Bitmap[] backgrounds = new Bitmap[TIER_NAMES.length];
+	private CtwArt() {}
 
-	private CtwHotwireArt() {}
-
-	// 256x192, or null if this tier's files aren't on the disc.
-	Bitmap background(int tier) {
-		return tier >= 0 && tier < backgrounds.length ? backgrounds[tier] : null;
-	}
-
-	static void load(DuoModContext host, Listener listener) {
-		DuoStatus s = host.getStatus();
-		File dir = new File(host.getContext().getFilesDir(), "duo/ctw/" + s.gameId + "_" + s.discVersion + "_" + CACHE_VERSION);
-		CtwHotwireArt cached = fromCache(dir);
-		if (cached != null) {
-			listener.onArt(cached);
+	// Decodes each <base>_screen.bin + <base>_tiles.bin with the palette, as 256x192 bitmaps.
+	static void loadBackgrounds(DuoModContext host, String[] bases, String palette, Listener listener) {
+		Bitmap[] out = new Bitmap[bases.length];
+		File dir = cacheDir(host);
+		boolean all = true;
+		for (int i = 0; i < bases.length; i++) {
+			String key = key(bases[i], palette);
+			Bitmap b = memory.get(key);
+			if (b == null && dir != null) {
+				File png = new File(dir, key + ".png");
+				if (png.isFile()) {
+					b = BitmapFactory.decodeFile(png.getPath());
+					if (b != null) {
+						memory.put(key, b);
+					}
+				}
+			}
+			out[i] = b;
+			if (b == null && (dir == null || !new File(dir, key + ".none").isFile())) {
+				all = false;
+			}
+		}
+		if (all) {
+			listener.onBackgrounds(out);
 			return;
 		}
 		withToc(host, toc -> {
 			if (toc == null) {
 				Log.w(TAG, "CTW: couldn't read ROM.TOC");
-				listener.onArt(null);
+				listener.onBackgrounds(null);
 				return;
 			}
-			new Loader(host, toc, dir, listener).step();
+			readFile(host, toc, palette, pal -> new Loader(host, toc, dir, bases, palette, pal, out, listener).step(0));
 		});
 	}
 
 	// Reads one file of ROM.WAD by name, e.g. "mini_BottomScreenPaletteSprite.pal".
 	static void readFile(DuoModContext host, String name, FileListener listener) {
 		withToc(host, toc -> {
-			long[] entry = toc != null ? findInToc(toc, hash(name)) : null;
-			if (entry == null) {
+			if (toc == null) {
 				listener.onFile(null);
 				return;
 			}
-			readRange(host, WAD_PATH, entry[0], (int)entry[1], listener);
+			readFile(host, toc, name, listener);
 		});
+	}
+
+	private static void readFile(DuoModContext host, byte[] toc, String name, FileListener listener) {
+		long[] entry = findInToc(toc, hash(name));
+		if (entry == null) {
+			listener.onFile(null);
+			return;
+		}
+		readRange(host, WAD_PATH, entry[0], (int)entry[1], listener);
 	}
 
 	// Jenkins one-at-a-time over the upper-case name, as the game hashes its file names.
@@ -125,11 +146,13 @@ final class CtwHotwireArt {
 
 	// 256x192 ARGB pixels (the top of the map), or null if the files don't make sense.
 	static int[] decodeBackground(byte[] screen, byte[] tiles, byte[] pal) {
-		if (screen.length < 4) {
+		if (screen.length < 4 || pal.length < 4) {
 			return null;
 		}
 		int w = u16(screen, 0);
-		int h = u16(screen, 2);
+		// Bit 15 of the height marks 4bpp tiles (the sinking car's layers).
+		boolean force4bpp = (u16(screen, 2) & 0x8000) != 0;
+		int h = u16(screen, 2) & 0x7FFF;
 		int count = w * h;
 		if (count == 0 || screen.length < 4 + 2 * count) {
 			return null;
@@ -147,7 +170,7 @@ final class CtwHotwireArt {
 		for (int i = 0; i < count; i++) {
 			maxTile = Math.max(maxTile, u16(screen, 4 + 2 * i) & 0x3ff);
 		}
-		boolean bpp8 = tiles.length >= (maxTile + 1) * 64 && colors > 16;
+		boolean bpp8 = !force4bpp && tiles.length >= (maxTile + 1) * 64 && colors > 16;
 		int tileSize = bpp8 ? 64 : 32;
 		int[] out = new int[WIDTH * HEIGHT];
 		for (int i = 0; i < count; i++) {
@@ -190,119 +213,108 @@ final class CtwHotwireArt {
 		return out;
 	}
 
-	// Reads the palette, then each tier's map and tiles, one request after another.
+	// Reads each missing background's map and tiles, one request after another.
 	private static final class Loader {
 		private final DuoModContext host;
 		private final byte[] toc;
 		private final File dir;
+		private final String[] bases;
+		private final String palette;
+		private final byte[] pal;
+		private final Bitmap[] out;
 		private final Listener listener;
-		private final String[] names = new String[1 + 2 * TIER_NAMES.length];
-		private final byte[][] data = new byte[names.length][];
-		private final boolean[] absent = new boolean[names.length];
-		private boolean readFailed;
-		private int next;
+		private byte[] screen;
 
-		Loader(DuoModContext host, byte[] toc, File dir, Listener listener) {
+		Loader(DuoModContext host, byte[] toc, File dir, String[] bases, String palette, byte[] pal, Bitmap[] out, Listener listener) {
 			this.host = host;
 			this.toc = toc;
 			this.dir = dir;
+			this.bases = bases;
+			this.palette = palette;
+			this.pal = pal;
+			this.out = out;
 			this.listener = listener;
-			names[0] = PALETTE;
-			for (int t = 0; t < TIER_NAMES.length; t++) {
-				names[1 + 2 * t] = TIER_NAMES[t] + "_screen.bin";
-				names[2 + 2 * t] = TIER_NAMES[t] + "_tiles.bin";
-			}
 		}
 
-		void step() {
-			while (next < names.length) {
-				int i = next++;
-				long[] entry = findInToc(toc, hash(names[i]));
-				if (entry == null) {
-					absent[i] = true;
-					continue;
+		void step(int i) {
+			while (i < bases.length && out[i] != null) {
+				i++;
+			}
+			if (i >= bases.length) {
+				listener.onBackgrounds(out);
+				return;
+			}
+			final int n = i;
+			String key = key(bases[n], palette);
+			boolean onDisc = pal != null && findInToc(toc, hash(bases[n] + "_screen.bin")) != null && findInToc(toc, hash(bases[n] + "_tiles.bin")) != null;
+			if (!onDisc) {
+				if (findInToc(toc, hash(palette)) == null || pal != null) {
+					mark(dir, key);
 				}
-				readRange(host, WAD_PATH, entry[0], (int)entry[1], bytes -> {
-					if (bytes == null) {
-						readFailed = true;
-					} else {
-						data[i] = bytes;
+				step(n + 1);
+				return;
+			}
+			readFile(host, toc, bases[n] + "_screen.bin", s -> {
+				screen = s;
+				readFile(host, toc, bases[n] + "_tiles.bin", t -> {
+					if (screen != null && t != null) {
+						int[] pixels = decodeBackground(screen, t, pal);
+						if (pixels != null) {
+							Bitmap b = Bitmap.createBitmap(pixels, WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
+							out[n] = b;
+							memory.put(key, b);
+							save(dir, key, b);
+						}
 					}
-					step();
+					step(n + 1);
 				});
-				return;
-			}
-			finish();
-		}
-
-		private void finish() {
-			CtwHotwireArt art = new CtwHotwireArt();
-			boolean[] tierAbsent = new boolean[TIER_NAMES.length];
-			int found = 0;
-			for (int t = 0; t < TIER_NAMES.length; t++) {
-				int s = 1 + 2 * t;
-				tierAbsent[t] = absent[0] || absent[s] || absent[s + 1];
-				if (data[0] == null || data[s] == null || data[s + 1] == null) {
-					continue;
-				}
-				int[] pixels = decodeBackground(data[s], data[s + 1], data[0]);
-				if (pixels != null) {
-					art.backgrounds[t] = Bitmap.createBitmap(pixels, WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
-					found++;
-				}
-			}
-			Log.i(TAG, "CTW: " + found + " hotwiring backgrounds" + (readFailed ? " (read errors)" : ""));
-			if (readFailed && found == 0) {
-				listener.onArt(null);
-				return;
-			}
-			if (!readFailed) {
-				save(dir, art, tierAbsent);
-			}
-			listener.onArt(art);
+			});
 		}
 	}
 
-	private static CtwHotwireArt fromCache(File dir) {
-		CtwHotwireArt art = new CtwHotwireArt();
-		for (int t = 0; t < TIER_NAMES.length; t++) {
-			File png = new File(dir, TIER_NAMES[t] + ".png");
-			if (png.isFile()) {
-				Bitmap b = BitmapFactory.decodeFile(png.getPath());
-				if (b == null) {
-					return null;
-				}
-				art.backgrounds[t] = b;
-			} else if (!new File(dir, TIER_NAMES[t] + ".none").isFile()) {
-				return null;
-			}
+	private static String key(String base, String palette) {
+		String p = palette.toLowerCase(Locale.ROOT);
+		if (p.endsWith(".pal")) {
+			p = p.substring(0, p.length() - 4);
 		}
-		return art;
+		return base.toLowerCase(Locale.ROOT) + "@" + p;
 	}
 
-	// ".none" only for files the disc really doesn't have, never after a decode problem.
-	private static void save(File dir, CtwHotwireArt art, boolean[] tierAbsent) {
-		if (!dir.isDirectory() && !dir.mkdirs()) {
+	private static File cacheDir(DuoModContext host) {
+		DuoStatus s = host.getStatus();
+		File files = host.getContext().getFilesDir();
+		if (s == null || files == null) {
+			return null;
+		}
+		return new File(files, "duo/ctw/" + s.gameId + "_" + s.discVersion + "_" + CACHE_VERSION);
+	}
+
+	private static void save(File dir, String key, Bitmap b) {
+		if (dir == null || (!dir.isDirectory() && !dir.mkdirs())) {
 			return;
 		}
-		for (int t = 0; t < TIER_NAMES.length; t++) {
-			try {
-				if (art.backgrounds[t] != null) {
-					try (OutputStream out = new FileOutputStream(new File(dir, TIER_NAMES[t] + ".png"))) {
-						art.backgrounds[t].compress(Bitmap.CompressFormat.PNG, 100, out);
-					}
-				} else if (tierAbsent[t]) {
-					new File(dir, TIER_NAMES[t] + ".none").createNewFile();
-				}
-			} catch (IOException e) {
-				Log.w(TAG, "CTW: art cache: " + e);
-			}
+		try (OutputStream o = new FileOutputStream(new File(dir, key + ".png"))) {
+			b.compress(Bitmap.CompressFormat.PNG, 100, o);
+		} catch (IOException e) {
+			Log.w(TAG, "CTW: art cache: " + e);
+		}
+	}
+
+	// Only for files the disc really doesn't have, never after a read or decode problem.
+	private static void mark(File dir, String key) {
+		if (dir == null || (!dir.isDirectory() && !dir.mkdirs())) {
+			return;
+		}
+		try {
+			new File(dir, key + ".none").createNewFile();
+		} catch (IOException e) {
+			Log.w(TAG, "CTW: art cache: " + e);
 		}
 	}
 
 	private static void withToc(DuoModContext host, FileListener listener) {
 		DuoStatus s = host.getStatus();
-		String key = s.gameId + "_" + s.discVersion;
+		String key = s != null ? s.gameId + "_" + s.discVersion : "";
 		if (tocData != null && key.equals(tocKey)) {
 			listener.onFile(tocData);
 			return;
